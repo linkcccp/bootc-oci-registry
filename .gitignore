@@ -1,7 +1,5 @@
-.wrangler
 *.env
 node_modules
 *.vars
-wrangler.toml
-wrangler.jsonc
 *.tsbuildinfo
+.wrangler
