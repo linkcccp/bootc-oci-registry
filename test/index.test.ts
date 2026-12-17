@@ -621,6 +621,26 @@ describe("v2 manifests", () => {
       }
     }
   });
+
+  test("PUT OCI image manifest without mediaType", async () => {
+    const name = "no-media-type";
+    const manifest = await generateManifest(name);
+    if (manifest.schemaVersion !== 2 || "manifests" in manifest) {
+      throw new Error("expected OCI image manifest");
+    }
+    const { mediaType: _mediaType, ...manifestWithoutMediaType } = manifest;
+    const data = JSON.stringify(manifestWithoutMediaType);
+    const sha256 = await getSHA256(data);
+    const response = await fetch(
+      createRequest("PUT", `/v2/${name}/manifests/latest`, new Blob([data]).stream(), {
+        "Content-Type": "application/vnd.oci.image.manifest.v1+json",
+      }),
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get("docker-content-digest")).toEqual(sha256);
+    const bindings = env as Env;
+    expect(await bindings.REGISTRY.head(`${name}/manifests/${sha256}`)).toBeTruthy();
+  });
 });
 
 describe("v2 referrers", () => {
@@ -2309,6 +2329,26 @@ describe("v2 manifest-list", () => {
     for (const digest of manifestsSha256) {
       expect(await bindings.REGISTRY.head(`${name}/manifests/${digest}`)).toBeNull();
     }
+  });
+
+  test("Upload OCI image index without mediaType", async () => {
+    const name = "m-arch-no-media-type";
+    const amdManifest = await generateManifest(name);
+    const armManifest = await generateManifest(name);
+    const index = await generateManifestList(amdManifest, armManifest);
+    if (index.schemaVersion !== 2 || !("manifests" in index)) {
+      throw new Error("expected OCI image index");
+    }
+    await createManifest(name, amdManifest);
+    await createManifest(name, armManifest);
+    const { mediaType: _mediaType, ...indexWithoutMediaType } = index;
+    const data = JSON.stringify(indexWithoutMediaType);
+    const response = await fetch(
+      createRequest("PUT", `/v2/${name}/manifests/latest`, new Blob([data]).stream(), {
+        "Content-Type": "application/vnd.oci.image.index.v1+json",
+      }),
+    );
+    expect(response.status).toBe(201);
   });
 
   test("Reject docker manifest-list descriptors without platform", async () => {

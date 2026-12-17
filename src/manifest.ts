@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 const dockerManifestListContentType = "application/vnd.docker.distribution.manifest.list.v2+json";
+const ociImageManifestContentType = "application/vnd.oci.image.manifest.v1+json";
+const ociImageIndexContentType = "application/vnd.oci.image.index.v1+json";
 
 const platformSchema = z.object({
   "architecture": z.string(),
@@ -31,7 +33,8 @@ export const manifestSchema = z
     schemaVersion: z.literal(2),
     artifactType: z.string().optional(),
     // to maintain retrocompatibility of the registry, let's not assume mediaTypes
-    mediaType: z.string(),
+    // OCI manifests may omit the top-level mediaType field.
+    mediaType: z.string().default(ociImageManifestContentType),
     config: descriptorSchema,
     layers: z.array(descriptorSchema),
     annotations: z.record(z.string(), z.string()).optional(),
@@ -55,7 +58,7 @@ export const manifestSchema = z
       .object({
         schemaVersion: z.literal(2),
         artifactType: z.string().optional(),
-        mediaType: z.string(),
+        mediaType: z.string().default(ociImageIndexContentType),
         annotations: z.record(z.string(), z.string()).optional(),
         subject: descriptorSchema.optional(),
         manifests: z.array(indexDescriptorSchema),
