@@ -133,6 +133,13 @@ async function fetchUnauth(r: Request): Promise<Response> {
   return res as Response;
 }
 
+async function fetchWithEnv(r: Request, overrides: Partial<Env>): Promise<Response> {
+  const ctx = createExecutionContext();
+  const res = await worker.fetch(r, { ...(env as Env), ...overrides }, ctx);
+  await waitOnExecutionContext(ctx);
+  return res as Response;
+}
+
 async function fetch(r: Request): Promise<Response> {
   r.headers.append("Authorization", usernamePasswordToAuth(username, "world"));
   return await fetchUnauth(r);
@@ -202,6 +209,143 @@ describe("v2", () => {
       }),
     );
     expect(resAuthCorrect.ok).toBeTruthy();
+  });
+});
+
+describe("anonymous pull", () => {
+  const anonymousEnv: Partial<Env> = { ANONYMOUS_PULL: "true" };
+
+  async function fetchAnonymous(r: Request): Promise<Response> {
+    return await fetchWithEnv(r, anonymousEnv);
+  }
+
+  test("allows anonymous reads of pull endpoints", async () => {
+    const name = "anonymous-pull/app";
+    const manifest = await generateManifest(name);
+    const { sha256 } = await createManifest(name, manifest, "latest");
+    const blobDigest = getLayersFromManifest(manifest)[0];
+
+    const versionResponse = await fetchAnonymous(createRequest("GET", "/v2/", null));
+    expect(versionResponse.status).toBe(200);
+    expect(versionResponse.headers.get("www-authenticate")).toBeNull();
+
+    const requests: Array<[string, string]> = [
+      ["GET", `/v2/${name}/manifests/latest`],
+      ["GET", `/v2/${name}/manifests/${sha256}`],
+      ["HEAD", `/v2/${name}/manifests/latest`],
+      ["GET", `/v2/${name}/blobs/${blobDigest}`],
+      ["HEAD", `/v2/${name}/blobs/${blobDigest}`],
+      ["GET", `/v2/${name}/tags/list`],
+      ["GET", `/v2/${name}/referrers/${sha256}`],
+    ];
+    for (const [method, path] of requests) {
+      const response = await fetchAnonymous(createRequest(method, path, null));
+      expect(response.status, `${method} ${path}`).toBe(200);
+    }
+  });
+
+  test("still requires credentials for writes and protected endpoints", async () => {
+    const name = "anonymous-pull/protected";
+    const manifest = await generateManifest(name);
+    await createManifest(name, manifest, "latest");
+    const blobDigest = getLayersFromManifest(manifest)[0];
+
+    const protectedRequests: Array<[string, string, ReadableStream | null, Record<string, string>?]> = [
+      ["GET", "/v2/_catalog", null],
+      ["GET", "/v2/_catalog/", null],
+      ["GET", `/v2/${name}/blobs/uploads/some-upload`, null],
+      ["GET", `/v2/${name}/blobs/uploads/some-upload/extra`, null],
+      ["GET", `/v2/${name}/tags/list/`, null],
+      [
+        "PUT",
+        `/v2/${name}/manifests/latest`,
+        new Blob([JSON.stringify(manifest)]).stream(),
+        { "Content-Type": "application/vnd.oci.image.manifest.v1+json" },
+      ],
+      ["DELETE", `/v2/${name}/manifests/latest`, null],
+      ["POST", `/v2/${name}/blobs/uploads/`, null],
+      ["PATCH", `/v2/${name}/blobs/uploads/some-upload`, new Blob(["chunk"]).stream()],
+      ["PUT", `/v2/${name}/blobs/uploads/some-upload?digest=${blobDigest}`, null],
+      ["DELETE", `/v2/${name}/blobs/${blobDigest}`, null],
+      ["POST", `/v2/${name}/gc`, null],
+    ];
+    for (const [method, path, body, headers] of protectedRequests) {
+      const response = await fetchAnonymous(createRequest(method, path, body, headers));
+      expect(response.status, `${method} ${path}`).toBe(401);
+    }
+  });
+
+  test("rejects invalid credentials instead of falling back to anonymous", async () => {
+    const response = await fetchAnonymous(
+      createRequest("GET", "/v2/", null, {
+        Authorization: usernamePasswordToAuth("hello", "wrong"),
+      }),
+    );
+    expect(response.status).toBe(401);
+  });
+
+  test("rejects invalid credentials on pull endpoints without falling back to anonymous", async () => {
+    const name = "anonymous-pull/invalid-auth";
+    const manifest = await generateManifest(name);
+    const { sha256 } = await createManifest(name, manifest, "latest");
+    const blobDigest = getLayersFromManifest(manifest)[0];
+
+    const requests: Array<[string, string]> = [
+      ["GET", `/v2/${name}/manifests/latest`],
+      ["HEAD", `/v2/${name}/manifests/latest`],
+      ["GET", `/v2/${name}/blobs/${blobDigest}`],
+      ["GET", `/v2/${name}/tags/list`],
+      ["GET", `/v2/${name}/referrers/${sha256}`],
+    ];
+    for (const [method, path] of requests) {
+      const response = await fetchAnonymous(
+        createRequest(method, path, null, {
+          Authorization: usernamePasswordToAuth("hello", "wrong"),
+        }),
+      );
+      expect(response.status, `${method} ${path}`).toBe(401);
+    }
+  });
+
+  test("returns 404 without an auth challenge for missing content", async () => {
+    const name = "anonymous-pull/missing";
+    const missingDigest = `sha256:${"0".repeat(64)}`;
+    const manifestResponse = await fetchAnonymous(createRequest("GET", `/v2/${name}/manifests/missing`, null));
+    expect(manifestResponse.status).toBe(404);
+    expect(manifestResponse.headers.get("www-authenticate")).toBeNull();
+
+    const blobResponse = await fetchAnonymous(createRequest("GET", `/v2/${name}/blobs/${missingDigest}`, null));
+    expect(blobResponse.status).toBe(404);
+    expect(blobResponse.headers.get("www-authenticate")).toBeNull();
+  });
+
+  test("allows valid authenticated requests when anonymous pull is enabled", async () => {
+    const name = "anonymous-pull/authenticated";
+    const manifest = await generateManifest(name);
+    await createManifest(name, manifest, "latest");
+
+    const getResponse = await fetchAnonymous(
+      createRequest("GET", `/v2/${name}/manifests/latest`, null, {
+        Authorization: usernamePasswordToAuth("hello", "world"),
+      }),
+    );
+    expect(getResponse.status).toBe(200);
+
+    const uploadResponse = await fetchAnonymous(
+      createRequest("POST", `/v2/${name}/blobs/uploads/`, null, {
+        Authorization: usernamePasswordToAuth("hello", "world"),
+      }),
+    );
+    expect(uploadResponse.status).toBe(202);
+  });
+
+  test("keeps anonymous pull disabled by default", async () => {
+    const name = "anonymous-pull/disabled";
+    const manifest = await generateManifest(name);
+    await createManifest(name, manifest, "latest");
+
+    const response = await fetchUnauth(createRequest("GET", `/v2/${name}/manifests/latest`, null));
+    expect(response.status).toBe(401);
   });
 });
 

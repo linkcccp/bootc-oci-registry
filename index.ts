@@ -21,6 +21,7 @@ export interface Env {
   PASSWORD?: string;
   READONLY_USERNAME?: string;
   READONLY_PASSWORD?: string;
+  ANONYMOUS_PULL?: string | boolean;
   PUSH_COMPATIBILITY_MODE?: PushCompatibilityMode;
   REGISTRIES_JSON?: string; // should be in the format of RegistryConfiguration[];
   REGISTRY_CLIENT: Registry;
@@ -46,10 +47,13 @@ export default {
       return new AuthErrorResponse(request);
     }
 
-    const credentials = await authMethod.checkCredentials(request);
-    if (!credentials.verified) {
-      console.warn(`Not Authorized. authmode=${authMethod.authmode}. verified=false`);
-      return new AuthErrorResponse(request);
+    const isAnonymousPull = isAnonymousPullEnabled(env) && isAnonymousPullRequest(request);
+    if (!isAnonymousPull || request.headers.has("Authorization")) {
+      const credentials = await authMethod.checkCredentials(request);
+      if (!credentials.verified) {
+        console.warn(`Not Authorized. authmode=${authMethod.authmode}. verified=false`);
+        return new AuthErrorResponse(request);
+      }
     }
 
     env.REGISTRY_CLIENT = new R2Registry(env);
@@ -80,6 +84,28 @@ export default {
     }
   },
 } satisfies ExportedHandler<Env>;
+
+const anonymousPullPathPatterns = [
+  /^\/v2\/$/,
+  /^\/v2\/.+\/manifests\/[^/]+$/,
+  /^\/v2\/.+\/blobs\/[^/]+$/,
+  /^\/v2\/.+\/tags\/list$/,
+  /^\/v2\/.+\/referrers\/[^/]+$/,
+];
+
+const isAnonymousPullEnabled = (env: Env): boolean => {
+  const value = env.ANONYMOUS_PULL;
+  return value === true || value === "true" || value === "1";
+};
+
+const isAnonymousPullRequest = (request: Request): boolean => {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return false;
+  }
+
+  const pathname = new URL(request.url).pathname;
+  return anonymousPullPathPatterns.some((pattern) => pattern.test(pathname));
+};
 
 const ensureConfig = (env: Env): boolean => {
   if (!env.REGISTRY) {

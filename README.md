@@ -61,6 +61,25 @@ Your registry should be up and running. It will refuse any requests if you don't
 
 Set the USERNAME and PASSWORD as secrets with `npx wrangler secret put USERNAME --env production` and `npx wrangler secret put PASSWORD --env production`.
 
+### Allowing anonymous pulls
+
+Set `ANONYMOUS_PULL` to `"true"` in your environment's `vars` to allow unauthenticated `GET`/`HEAD` requests to `/v2/`, manifests, blobs, tags, and referrers. Push, delete, upload status, GC, and `_catalog` requests still require credentials. Requests that send an `Authorization` header are always verified; an invalid header returns `401` instead of falling back to anonymous access.
+
+```jsonc
+// wrangler.jsonc
+"vars": {
+  "ANONYMOUS_PULL": "true"
+}
+```
+
+```toml
+# wrangler.toml
+[env.production.vars]
+ANONYMOUS_PULL = "true"
+```
+
+Credentials still have to be configured for protected requests and pushes (for example `USERNAME`/`PASSWORD`). For `bootc`/ostree pulls from a registry with anonymous pulls enabled, no `/etc/ostree/auth.json` (or `/run/ostree/auth.json`) is needed; only configure credentials when the registry requires authentication.
+
 ### Adding JWT authentication with public key
 
 You can add a base64 encoded JWT public key to verify passwords (or token) that are signed by the private key.

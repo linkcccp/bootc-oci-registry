@@ -18,6 +18,7 @@
       "r2_buckets": [{ "binding": "REGISTRY", "bucket_name": "" }],
       "vars": {
         "JWT_REGISTRY_TOKENS_PUBLIC_KEY": "",
+        // "ANONYMOUS_PULL": "true", // allow unauthenticated pulls; writes still require credentials
       },
       // Secrets:
       // USERNAME/PASSWORD/READONLY_USERNAME/READONLY_PASSWORD if you want username/password based auth
