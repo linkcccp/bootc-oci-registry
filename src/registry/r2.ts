@@ -993,6 +993,16 @@ export class R2Registry implements Registry {
       await this.env.REGISTRY.put(`${namespace}/blobs/${expectedSha}`, stream, {
         sha256: (expectedSha as string).slice(SHA256_PREFIX_LEN),
       });
+
+      // startUpload() creates a multipart upload eagerly, but zero-part uploads
+      // store the blob directly with put(). Abort the unused multipart upload so
+      // it does not linger as an incomplete upload in R2.
+      try {
+        const upload = this.env.REGISTRY.resumeMultipartUpload(uuid, state.uploadId);
+        await upload.abort();
+      } catch (err) {
+        console.error("Failed to abort unused multipart upload", err);
+      }
     } else {
       const upload = this.env.REGISTRY.resumeMultipartUpload(uuid, state.uploadId);
       // TODO: Handle one last buffer here

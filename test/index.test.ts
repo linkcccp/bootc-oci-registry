@@ -212,6 +212,56 @@ describe("v2", () => {
   });
 });
 
+describe("multipart upload cleanup", () => {
+  test("zero-part upload aborts its unused multipart upload", async () => {
+    const name = "zero-part-upload";
+    const data = "zero-part upload body";
+    const digest = await getSHA256(data);
+    const abort = vi.fn().mockResolvedValue(undefined);
+    const multipartUpload = {
+      uploadId: "multipart-upload-id",
+      abort,
+    } as unknown as R2MultipartUpload;
+    const createMultipartUpload = vi.fn().mockResolvedValue(multipartUpload);
+    const resumeMultipartUpload = vi.fn().mockReturnValue(multipartUpload);
+
+    const bucket = (env as Env).REGISTRY;
+    const registry = new Proxy(bucket, {
+      get(target, property) {
+        if (property === "createMultipartUpload") return createMultipartUpload;
+        if (property === "resumeMultipartUpload") return resumeMultipartUpload;
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as R2Bucket;
+
+    const start = await fetchWithEnv(
+      createRequest("POST", `/v2/${name}/blobs/uploads/`, null, {
+        Authorization: usernamePasswordToAuth(username, "world"),
+      }),
+      { REGISTRY: registry },
+    );
+    expect(start.status).toBe(202);
+    const location = start.headers.get("location")!;
+    const uuid = start.headers.get("docker-upload-uuid")!;
+
+    const finish = await fetchWithEnv(
+      createRequest("PUT", `${location}&digest=${digest}`, new Blob([data]).stream(), {
+        "Authorization": usernamePasswordToAuth(username, "world"),
+        "Content-Length": `${new TextEncoder().encode(data).length}`,
+      }),
+      { REGISTRY: registry },
+    );
+
+    expect(finish.status).toBe(201);
+    expect(createMultipartUpload).toHaveBeenCalledWith(uuid);
+    expect(resumeMultipartUpload).toHaveBeenCalledWith(uuid, "multipart-upload-id");
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(await (env as Env).REGISTRY.get(`${name}/blobs/${digest}`)).not.toBeNull();
+    expect(await (env as Env).REGISTRY.get(`${name}/uploads/${uuid}`)).toBeNull();
+  });
+});
+
 describe("anonymous pull", () => {
   const anonymousEnv: Partial<Env> = { ANONYMOUS_PULL: "true" };
 
